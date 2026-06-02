@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Система фильтрации сетевых подключений по правилам</title>
+<style>
+    body { font-family: Arial, sans-serif; background:#f4f6f8; margin:0; }
+    .box { max-width: 1100px; margin: 30px auto; background:white; padding:25px;
+           border-radius:12px; box-shadow:0 0 10px rgba(0,0,0,.1); }
+    h1 { color:#1f2937; }
+    nav a { color:#2563eb; margin-right:15px; text-decoration:none; cursor:pointer; }
+    nav a.active { font-weight:bold; text-decoration:underline; }
+    input, select { padding:9px; margin:5px; border:1px solid #cbd5e1; border-radius:6px; }
+    button { padding:10px 15px; background:#2563eb; color:white; border:0; border-radius:6px; cursor:pointer; }
+    button:hover { background:#1d4ed8; }
+    table { border-collapse: collapse; width: 100%; margin-top:15px; }
+    th, td { border:1px solid #cbd5e1; padding:8px; text-align:left; }
+    th { background:#dbeafe; }
+    .allow { background:#dcfce7; padding:12px; border-radius:8px; margin-bottom:10px; }
+    .deny { background:#fee2e2; padding:12px; border-radius:8px; margin-bottom:10px; }
+    .note { background:#e0f2fe; padding:12px; border-radius:8px; }
+    .del { color:#dc2626; cursor:pointer; text-decoration:none; }
+    section { display:none; }
+    section.active { display:block; }
+</style>
+</head>
+<body>
+<div class="box">
+    <nav>
+        <a data-tab="home" class="active">Главная</a>
+        <a data-tab="rules">Правила фильтрации</a>
+        <a data-tab="check">Проверить подключение</a>
+        <a data-tab="logs">Журнал событий</a>
+    </nav>
+    <hr>
+
+    <section id="home" class="active">
+        <h1>Система фильтрации сетевых подключений по правилам</h1>
+        <div class="note">
+            Учебное приложение проверяет сетевое подключение по набору правил ALLOW/DENY.
+            Это безопасная имитация межсетевого экрана, предназначенная для практической работы.
+            Версия HTML работает полностью в браузере и не требует Python/Flask.
+        </div>
+    </section>
+
+    <section id="rules">
+        <h1>Правила фильтрации</h1>
+        <div>
+            <select id="r_action"><option>ALLOW</option><option>DENY</option></select>
+            <input id="r_src" placeholder="Источник: 192.168.1.0/24 или ANY">
+            <input id="r_dst" placeholder="Назначение: 10.10.10.10 или ANY">
+            <select id="r_proto"><option>TCP</option><option>UDP</option><option>ANY</option></select>
+            <input id="r_pfrom" type="number" placeholder="Порт от">
+            <input id="r_pto" type="number" placeholder="Порт до">
+            <input id="r_desc" placeholder="Описание правила">
+            <button onclick="addRule()">Добавить правило</button>
+        </div>
+        <table>
+            <thead>
+                <tr><th>ID</th><th>Действие</th><th>Источник</th><th>Назначение</th>
+                <th>Протокол</th><th>Порты</th><th>Описание</th><th>Операция</th></tr>
+            </thead>
+            <tbody id="rules_body"></tbody>
+        </table>
+    </section>
+
+    <section id="check">
+        <h1>Проверка сетевого подключения</h1>
+        <div id="check_result"></div>
+        <div>
+            <input id="c_src" placeholder="IP источника, например 192.168.1.10">
+            <input id="c_dst" placeholder="IP назначения, например 8.8.8.8">
+            <select id="c_proto"><option>TCP</option><option>UDP</option></select>
+            <input id="c_port" type="number" placeholder="Порт, например 80">
+            <button onclick="checkConn()">Проверить</button>
+        </div>
+    </section>
+
+    <section id="logs">
+        <h1>Журнал событий фильтрации</h1>
+        <table>
+            <thead>
+                <tr><th>ID</th><th>Источник</th><th>Назначение</th><th>Протокол</th>
+                <th>Порт</th><th>Результат</th><th>Правило</th><th>Время</th></tr>
+            </thead>
+            <tbody id="logs_body"></tbody>
+        </table>
+    </section>
+</div>
+
+<script>
+// ====== Данные в памяти (аналог SQLite) ======
+let ruleId = 0, logId = 0;
+let rules = [];
+let logs = [];
+
+function now() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ` +
+           `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function seedRules() {
+    const demo = [
+        ["ALLOW", "192.168.1.0/24", "ANY", "TCP", 80, 80, "Разрешить HTTP из локальной сети"],
+        ["ALLOW", "192.168.1.0/24", "ANY", "TCP", 443, 443, "Разрешить HTTPS из локальной сети"],
+        ["DENY", "10.0.0.5", "ANY", "TCP", 22, 22, "Запретить SSH с подозрительного IP"],
+        ["DENY", "ANY", "ANY", "TCP", 23, 23, "Запретить Telnet для всех"],
+    ];
+    demo.forEach(r => {
+        rules.push({id: ++ruleId, action: r[0], src_ip: r[1], dst_ip: r[2],
+                    protocol: r[3], port_from: r[4], port_to: r[5],
+                    description: r[6], created_at: now()});
+    });
+}
+
+// ====== Логика сопоставления ======
+function ipToInt(ip) {
+    const parts = ip.split('.');
+    if (parts.length !== 4) return null;
+    let n = 0;
+    for (const p of parts) {
+        const x = Number(p);
+        if (!Number.isInteger(x) || x < 0 || x > 255) return null;
+        n = (n * 256) + x;
+    }
+    return n >>> 0;
+}
+
+function ipMatches(ipValue, ruleValue) {
+    if (ruleValue.toUpperCase() === "ANY") return true;
+    const ip = ipToInt(ipValue);
+    if (ip === null) return false;
+    if (ruleValue.includes("/")) {
+        const [net, bitsStr] = ruleValue.split("/");
+        const bits = Number(bitsStr);
+        const netInt = ipToInt(net);
+        if (netInt === null || bits < 0 || bits > 32) return false;
+        const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
+        return (ip & mask) === (netInt & mask);
+    }
+    const r = ipToInt(ruleValue);
+    return r !== null && ip === r;
+}
+
+function protocolMatches(protoValue, ruleProto) {
+    return ruleProto.toUpperCase() === "ANY" ||
+           protoValue.toUpperCase() === ruleProto.toUpperCase();
+}
+
+function portMatches(portValue, from, to) {
+    return Number(from) <= Number(portValue) && Number(portValue) <= Number(to);
+}
+
+function evaluateConnection(src, dst, proto, port) {
+    for (const rule of rules) {
+        if (ipMatches(src, rule.src_ip) &&
+            ipMatches(dst, rule.dst_ip) &&
+            protocolMatches(proto, rule.protocol) &&
+            portMatches(port, rule.port_from, rule.port_to)) {
+            writeLog(src, dst, proto, port, rule.action, String(rule.id));
+            return {result: rule.action, rule: rule};
+        }
+    }
+    writeLog(src, dst, proto, port, "DENY", "DEFAULT");
+    return {result: "DENY", rule: null};
+}
+
+function writeLog(src, dst, proto, port, result, ruleId) {
+    logs.unshift({id: ++logId, src_ip: src, dst_ip: dst,
+                  protocol: proto.toUpperCase(), port: Number(port),
+                  result: result, rule_id: ruleId, created_at: now()});
+}
+
+// ====== Отрисовка ======
+function renderRules() {
+    const body = document.getElementById("rules_body");
+    body.innerHTML = rules.map(r => `
+        <tr>
+            <td>${r.id}</td><td>${r.action}</td><td>${r.src_ip}</td>
+            <td>${r.dst_ip}</td><td>${r.protocol}</td>
+            <td>${r.port_from}-${r.port_to}</td><td>${r.description}</td>
+            <td><a class="del" onclick="deleteRule(${r.id})">Удалить</a></td>
+        </tr>`).join("");
+}
+
+function renderLogs() {
+    const body = document.getElementById("logs_body");
+    body.innerHTML = logs.slice(0, 50).map(e => `
+        <tr><td>${e.id}</td><td>${e.src_ip}</td><td>${e.dst_ip}</td>
+        <td>${e.protocol}</td><td>${e.port}</td><td>${e.result}</td>
+        <td>${e.rule_id}</td><td>${e.created_at}</td></tr>`).join("");
+}
+
+function addRule() {
+    const action = document.getElementById("r_action").value;
+    const src = document.getElementById("r_src").value.trim() || "ANY";
+    const dst = document.getElementById("r_dst").value.trim() || "ANY";
+    const proto = document.getElementById("r_proto").value;
+    const pf = document.getElementById("r_pfrom").value;
+    const pt = document.getElementById("r_pto").value;
+    const desc = document.getElementById("r_desc").value;
+    if (pf === "" || pt === "") { alert("Укажите порт от и порт до"); return; }
+    rules.push({id: ++ruleId, action, src_ip: src, dst_ip: dst, protocol: proto,
+                port_from: Number(pf), port_to: Number(pt),
+                description: desc, created_at: now()});
+    ["r_src","r_dst","r_pfrom","r_pto","r_desc"].forEach(id => document.getElementById(id).value = "");
+    renderRules();
+}
+
+function deleteRule(id) {
+    rules = rules.filter(r => r.id !== id);
+    renderRules();
+}
+
+function checkConn() {
+    const src = document.getElementById("c_src").value.trim();
+    const dst = document.getElementById("c_dst").value.trim();
+    const proto = document.getElementById("c_proto").value;
+    const port = document.getElementById("c_port").value;
+    if (!src || !dst || port === "") { alert("Заполните все поля"); return; }
+    const {result, rule} = evaluateConnection(src, dst, proto, port);
+    const el = document.getElementById("check_result");
+    if (result === "ALLOW") {
+        el.innerHTML = `<div class="allow">Подключение разрешено. Сработало правило №${rule.id}.</div>`;
+    } else {
+        const rid = rule ? rule.id : "DEFAULT";
+        el.innerHTML = `<div class="deny">Подключение заблокировано. Сработало правило: ${rid}.</div>`;
+    }
+    renderLogs();
+}
+
+// ====== Навигация ======
+document.querySelectorAll("nav a").forEach(a => {
+    a.addEventListener("click", () => {
+        document.querySelectorAll("nav a").forEach(x => x.classList.remove("active"));
+        document.querySelectorAll("section").forEach(s => s.classList.remove("active"));
+        a.classList.add("active");
+        document.getElementById(a.dataset.tab).classList.add("active");
+    });
+});
+
+// ====== Инициализация ======
+seedRules();
+renderRules();
+renderLogs();
+</script>
+</body>
+</html>
